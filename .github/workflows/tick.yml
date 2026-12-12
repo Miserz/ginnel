@@ -1,0 +1,40 @@
+name: ginnel-tick
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # каждые 5 минут (UTC)
+  workflow_dispatch: {}      # можно запустить руками из вкладки Actions
+
+permissions:
+  contents: write            # чтобы коммитить state.json
+
+concurrency:
+  group: ginnel-tick         # не даём тикам накладываться друг на друга
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run tick
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
+          GITHUB_API_TOKEN: ${{ secrets.GITHUB_API_TOKEN }}
+          STATE_PATH: state.json
+        run: python actions_bot.py
+
+      - name: Commit state
+        run: |
+          git config user.name  "ginnel-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add state.json
+          git diff --cached --quiet || git commit -m "tick: update state [skip ci]"
+          git push
