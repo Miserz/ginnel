@@ -138,7 +138,8 @@ python bot.py
    New repository secret. Добавь два секрета:
    - `TG_BOT_TOKEN` — токен от BotFather
    - `TG_OWNER_ID` — твой числовой Telegram ID
-   (необязательно: `GITHUB_API_TOKEN` — PAT для лимита 5000/час)
+   (GitHub-токен для лимита 5000/час подставляется автоматически — ничего
+   создавать не нужно.)
 3. Вкладка Actions → workflow «ginnel-tick» → Run workflow (первый
    запуск руками, чтобы проверить).
 4. Напиши боту в Telegram `/list` — должен ответить.
