@@ -17,6 +17,7 @@
 
 const TG_API = "https://api.telegram.org";
 const GH_API = "https://api.github.com";
+const PW_URL = "https://portwatch-vi.xyz/data/community.json";
 const MAX_MESSAGE = 4000;
 const TRUNC_SUFFIX = "\n\n…(сообщение обрезано)";
 
@@ -131,7 +132,10 @@ async function runCommand(env, state, cmd, arg) {
         "Команды:\n" +
         "  /add owner/repo — начать следить (можно ссылку)\n" +
         "  /rm owner/repo — перестать следить\n" +
-        "  /list — список репозиториев\n\n" +
+        "  /list — список репозиториев\n" +
+        "  /port — рейтинг GTA VI PC-портов (PortWatch VI)\n" +
+        "  /porton — уведомлять об изменениях рейтинга\n" +
+        "  /portoff — выключить эти уведомления\n\n" +
         "Уведомления приходят мгновенно при выходе релиза.",
     });
   } else if (cmd === "/add") {
@@ -212,6 +216,38 @@ async function runCommand(env, state, cmd, arg) {
   } else if (cmd === "/now") {
     await tgCall(env, "sendMessage", { chat_id: chatId, text: "Проверяю…" });
     await cronCheck(env, 100); // полный обход списка по требованию
+  } else if (cmd === "/port") {
+    const msg = await portwatchMessage();
+    await tgCall(env, "sendMessage", {
+      chat_id: chatId,
+      text: msg,
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
+    });
+  } else if (cmd === "/porton") {
+    const pw = state.portwatch || {};
+    if (!pw.watching) {
+      // запоминаем текущее состояние, чтобы не спамить старыми изменениями
+      const data = await fetchPortwatch();
+      if (data) {
+        pw.lastHash = hashSnapshot(data.builds);
+        pw.lastUpdated = data.updated;
+      }
+      pw.watching = true;
+      state.portwatch = pw;
+      await saveState(env, state);
+    }
+    await tgCall(env, "sendMessage", {
+      chat_id: chatId,
+      text: "📊 Слежу за рейтингом PortWatch VI. Сообщу при изменении позиций или очков (данные обновляются раз в ~3 часа).",
+    });
+  } else if (cmd === "/portoff") {
+    if (state.portwatch) state.portwatch.watching = false;
+    await saveState(env, state);
+    await tgCall(env, "sendMessage", {
+      chat_id: chatId,
+      text: "⚪ Больше не слежу за рейтингом PortWatch VI.",
+    });
   }
 }
 
@@ -338,6 +374,129 @@ function formatRelease(full, rel) {
   return text.slice(0, MAX_MESSAGE);
 }
 
+/* --------------------------- portwatch ----------------------------- */
+
+async function fetchPortwatch() {
+  try {
+    const res = await fetch(PW_URL, { headers: { "User-Agent": "ginnel" } });
+    if (!res.ok) {
+      console.error(`portwatch: HTTP ${res.status}`);
+      return null;
+    }
+    return await res.json();
+  } catch (err) {
+    console.error("portwatch:", err);
+    return null;
+  }
+}
+
+// Компактный «слепок» рейтинга для сравнения: id:score:testers
+function snapshotOf(buildsObj) {
+  return Object.entries(buildsObj)
+    .map(([id, b]) => `${id}:${b.lab?.score ?? -1}:${b.testers ?? 0}`)
+    .sort()
+    .join("|");
+}
+
+function hashSnapshot(str) {
+  // простая детерминированная свёртка, чтобы не хранить всю строку в KV
+  let h = 5381;
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+  return String(h);
+}
+
+async function portwatchMessage() {
+  const data = await fetchPortwatch();
+  if (!data) return "Не смог получить данные PortWatch VI — сайт недоступен?";
+
+  const builds = Object.entries(data.builds)
+    .map(([id, b]) => ({ id, ...b }))
+    .filter((b) => b.lab && b.lab.score > 0)
+    .sort((a, b) => b.lab.score - a.lab.score)
+    .slice(0, 10);
+
+  if (!builds.length) return "PortWatch VI: пока нет ни одной протестированной сборки.";
+
+  const lines = ["🏁 <b>GTA VI PC-порты — топ PortWatch VI</b>\n"];
+  builds.forEach((b, i) => {
+    const stage = b.lab.reached === "playable" ? "▶️ playable" : "🧱 " + (b.lab.reached || "groundwork");
+    const fps = b.gta?.fps != null ? ` · ${b.gta.fps} fps` : "";
+    const st = b.status === "testing" ? " 🟢" : "";
+    lines.push(
+      `${i + 1}. <b>${esc(b.name)}</b> — <b>${b.lab.score}%</b>${st}\n` +
+      `   ${stage}${fps} · 👥 ${b.testers}`
+    );
+  });
+  const t = data.totals || {};
+  lines.push(
+    `\n👥 тестеров: ${t.testers ?? "?"} · отчётов: ${t.reports ?? "?"}` +
+    `\n🔗 <a href="https://portwatch-vi.xyz/">portwatch-vi.xyz</a>`
+  );
+  return lines.join("\n");
+}
+
+async function portwatchCron(env, state) {
+  const pw = state.portwatch;
+  if (!pw || !pw.watching) return;
+
+  const data = await fetchPortwatch();
+  if (!data) return;
+
+  const hash = hashSnapshot(snapshotOf(data.builds));
+  if (pw.lastHash && pw.lastHash !== hash) {
+    const diff = portwatchDiff(pw.prev || {}, data.builds);
+    const text =
+      "📊 <b>PortWatch VI: рейтинг обновился</b>\n\n" +
+      (diff || "Изменились очки/позиции — смотри /port") +
+      `\n\n🔗 <a href="https://portwatch-vi.xyz/">portwatch-vi.xyz</a>`;
+    await tgCall(env, "sendMessage", {
+      chat_id: env.OWNER_ID,
+      text,
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
+    });
+  }
+  pw.prev = topScores(data.builds, 12);
+  pw.lastHash = hash;
+  pw.lastUpdated = data.updated;
+  await saveState(env, state);
+}
+
+function topScores(buildsObj, n) {
+  return Object.fromEntries(
+    Object.entries(buildsObj)
+      .map(([id, b]) => [id, { s: b.lab?.score ?? -1, t: b.testers ?? 0 }])
+      .sort((a, b) => b[1].s - a[1].s)
+      .slice(0, n)
+  );
+}
+
+function portwatchDiff(prev, buildsObj) {
+  const lines = [];
+  const cur = Object.entries(buildsObj)
+    .map(([id, b]) => ({ id, score: b.lab?.score ?? -1, testers: b.testers ?? 0, name: b.name || id }))
+    .filter((b) => b.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  cur.forEach((b, i) => {
+    const oldIdx = Object.keys(prev)
+      .sort((x, y) => prev[y].s - prev[x].s)
+      .indexOf(b.id);
+    const parts = [];
+    if (oldIdx !== -1 && oldIdx !== i) {
+      parts.push(oldIdx > i ? `⬆ +${oldIdx - i}` : `⬇ ${oldIdx - i}`);
+    }
+    const old = prev[b.id];
+    if (old && old.s !== b.score) {
+      parts.push(`${old.s}% → <b>${b.score}%</b>`);
+    }
+    if (parts.length) {
+      lines.push(`${i + 1}. <b>${esc(b.name)}</b> ${parts.join(", ")}`);
+    }
+  });
+  return lines.slice(0, 15).join("\n");
+}
+
 /* ------------------------------ cron ------------------------------- */
 
 async function cronCheck(env, budget = 25) {
@@ -381,5 +540,7 @@ async function cronCheck(env, budget = 25) {
       info.last_release_id = Math.max(...rels.map((r) => r.id));
     }
   }
+
+  await portwatchCron(env, state);
   await saveState(env, state);
 }
