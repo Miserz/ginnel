@@ -1,0 +1,19 @@
+name: diag-worker
+
+on:
+  workflow_dispatch: {}
+
+permissions: {}
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check worker availability
+        run: |
+          echo "=== /health ==="
+          curl -sS -m 15 -w "\nHTTP %{http_code}\n" "https://ginnel.reghelpen003.workers.dev/health" || true
+          echo "=== root ==="
+          curl -sS -m 15 -w "\nHTTP %{code:-%{http_code}}\n" "https://ginnel.reghelpen003.workers.dev/" || true
+          echo "=== DNS ==="
+          nslookup ginnel.reghelpen003.workers.dev || true
