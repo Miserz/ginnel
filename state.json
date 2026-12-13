@@ -1,10 +1,10 @@
 {
   "repos": {
     "larpcity/larp": {
-      "last_release_id": null
+      "last_release_id": 479931833
     },
     "skuza-oss/vodka": {
-      "last_release_id": null
+      "last_release_id": 479805200
     }
   },
   "update_offset": 0
